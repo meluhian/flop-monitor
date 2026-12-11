@@ -62,14 +62,14 @@ test('links and relay allow fixed official public reads only',async()=>{
  assert.equal((await relay(new Request('https://example.test/api/chain',{method:'POST'}),{fetcher:forbidden})).status,405);
  for(const path of ['/api/http/evil','/api/limits?url=https://evil.test','/api/claim/'+w]) assert.ok((await relay(new Request('https://example.test'+path),{fetcher:forbidden})).status>=400);
  const response=await relay(new Request('https://example.test/api/limits'),{fetcher:async(u,opt)=>{
-   assert.equal(u,'https://faucet.flop.network/limits');assert.equal(opt.redirect,'error');return Response.json({test:true});
+   assert.equal(u,'https://faucet.flop.network/limits');assert.equal(opt.redirect,'manual');return Response.json({test:true});
  }});
  assert.equal(response.status,200);assert.deepEqual(await response.json(),{test:true});
 });
 test('RPC relay verifies genesis, finalized block and uses read methods only',async()=>{
  const genesis='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800', head=x('1');
  const response=await relay(new Request('https://example.test/api/final-balance/'+w),{fetcher:async(u,opt)=>{
-   assert.equal(u,'https://testnet.flop.network');assert.equal(opt.method,'POST');
+   assert.equal(u,'https://testnet.flop.network/');assert.equal(opt.method,'POST');
    const rows=JSON.parse(opt.body).map(r=>{
      const results={chain_getBlockHash:genesis,chain_getFinalizedHead:head,state_getStorage:'0x'+'00'.repeat(80),chain_getHeader:{number:'0x1a'}};
      assert.ok(Object.hasOwn(results,r.method));
@@ -78,4 +78,12 @@ test('RPC relay verifies genesis, finalized block and uses read methods only',as
    });return Response.json(rows);
  }});
  assert.equal(response.status,200);assert.equal((await response.json()).blockNumber,26);
+});
+
+test('relay will neither follow an external redirect nor a same-domain auth redirect',async()=>{
+ for(const location of ['https://other.example/limits','/auth']){
+   let calls=0;
+   const response=await relay(new Request('https://example.test/api/limits'),{fetcher:async()=>{calls++;return new Response('',{status:302,headers:{location}});}});
+   assert.equal(response.status,502);assert.equal(calls,1);
+ }
 });

@@ -1,5 +1,5 @@
 # FLOP Monitor
-Private staging bundle for a single-page, read-only FLOP Testnet PWA. It needs no OpenAI service, subscription, wallet signer, device daemon, database, paid infrastructure or build dependencies. The hosted dashboard requires internet and the official read services; the last local snapshot is available offline and marked stale. No public URL exists until owner approval and hosting verification.
+Source for [FLOP Monitor](https://flop-monitor.pages.dev/), a single-page, read-only FLOP Testnet PWA. It needs no OpenAI service, subscription, wallet signer, device daemon, database, paid infrastructure or build dependencies. The hosted dashboard requires internet and the official read services; the last local snapshot is available offline and marked stale. No wallet addresses are preset on the live site.
 
 ## Run privately
 Node 22+:
@@ -10,12 +10,17 @@ npm start
 ```
 Open the printed localhost URL and enter two public SS58 Testnet addresses. The local server binds to loopback only. If using Node 24+ on an environment that requires an HTTP proxy, run `node --use-env-proxy scripts/preview.mjs` instead of `npm start`. No private keys, wallet JSON, signing credentials or transactions are needed. The shipped source contains no preset personal wallet addresses; real-wallet test captures are deliberately excluded from the source archive.
 
-## Deployment, after owner approval only
-Use the owner's GitHub repository and [Cloudflare Pages Free with Pages Functions](https://developers.cloudflare.com/pages/functions/pricing/). Connect just this repo or use the official direct-upload CLI from an authenticated Cloudflare account. Git integration settings: production branch `main`, framework None, build command `npm run build`, output directory `public`. Keep `functions/` at the repository root. `_routes.json` isolates Function invocation to the API only. The actual assigned pages.dev URL must be verified after creation; do not guess. No credit card, paid add-on or private key should be requested. If landing on an account requiring payment, stop and ask.
+## Rebuild the Cloudflare Pages release
 
-[GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages) can serve static assets for a public repo on GitHub Free, but it cannot run this same-origin relay. Official FLOPScan and FLOP Testnet HTTP RPC did not grant browser CORS for the proposed Pages origin; a deployment of static files alone will not work. Cloudflare Pages with the Function is preferred over two hosting services. No proxies are used to bypass upstream rate limits or challenges. Leave the app unopened if not using it, and respect any upstream limits.
+The production deployment uses [Cloudflare Pages Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/) in advanced Worker mode. GitHub stores the complete source; Cloudflare has no GitHub account access.
 
-## iPhone installation, after public URL is verified
+1. Run `npm test`, then `node scripts/pages-upload.mjs`.
+2. ZIP the **contents** of `public/`, including `_worker.js` at the archive root. Do not include any local data or configured addresses.
+3. In the existing Cloudflare Pages project, create a Production deployment and upload that ZIP. Verify the public home page, manifest, service worker and public `/api/limits`. This is a manual deployment by design; GitHub pushes do not change the live service.
+
+GitHub Pages alone cannot run the same-origin relay. The official read services do not all allow browser cross-origin requests. The deployed relay allows normal redirects only within the same pinned origin and endpoint; it does not follow authentication redirects or switch upstreams.
+
+## iPhone installation
 1. Open the verified HTTPS URL in Safari.
 2. Tap Share, then **Add to Home Screen**. If shown, switch on **Open as Web App**, then tap **Add**. [Apple guide](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/27/ios/27).
 3. Launch FLOP Monitor from the new Home Screen icon, then paste the two public addresses in **Wallet setup** and save once. Do this in the installed app: [WebKit documents](https://webkit.org/blog/14787/webkit-features-in-safari-17-2/) why website local storage does not carry over. No device needs to stay powered on.

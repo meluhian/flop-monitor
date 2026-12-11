@@ -35,9 +35,27 @@ export function buildUpstream(route, address){
   if(route==='transactions')return EXPLORER+'/api/accounts/'+address+'/transactions?limit=100&offset=0';
   return EXPLORER+'/api/accounts/'+address+(route==='account'?'':'/'+route);
 }
+async function officialFetch(target, options, fetcher){
+  const from=new URL(target);
+  let current=from;
+  for(let i=0;i<3;i++){
+    const res=await fetcher(current.href,{...options,redirect:'manual'});
+    if(![301,302,303,307,308].includes(res.status))return res;
+    const dest=res.headers.get('location');
+    if(!dest)throw new Error('Upstream redirect has no target');
+    const next=new URL(dest,current);
+    const path=(p)=>p.replace(/\/$/,'')||'/';
+    if(next.origin!==from.origin||path(next.pathname)!==path(from.pathname)||next.search!==from.search||next.username||next.password||next.hash||
+      (options.method==='POST'&&![307,308].includes(res.status)))
+      throw new Error('Upstream redirect outside pinned request');
+    if(current.href===next.href)throw new Error('Upstream redirect loop');
+    current=next;
+  }
+  throw new Error('Upstream redirect limit');
+}
 async function rpc(items,fetcher,signal){
   const payload=items.map(([method,params],i)=>({jsonrpc:'2.0',id:i+1,method,params}));
-  const r=await fetcher(RPC,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal});
+  const r=await officialFetch(RPC,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal},fetcher);
   if(!r.ok)throw new Error('RPC unavailable');
   const j=await readLimited(r);
   return payload.map(x=>{const row=Array.isArray(j)&&j.find(y=>y.id===x.id);if(!row||!Object.hasOwn(row,'result'))throw new Error('RPC result unavailable');return row.result;});
@@ -62,7 +80,7 @@ async function twoBalances(a,b,fetcher,signal){
   return json([sa,sb].map((storage,i)=>({address:[a,b][i],head,blockNumber:Number(header.number),...decodeAccount(storage)})));
 }
 async function txFinal(hash,fetcher,signal){
-  const t=await fetcher(EXPLORER+'/api/transactions/'+hash,{method:'GET',redirect:'error',signal});
+  const t=await officialFetch(EXPLORER+'/api/transactions/'+hash,{method:'GET',signal},fetcher);
   if(!t.ok)throw new Error('Explorer transaction unavailable');
   const row=await readLimited(t);
   if(row.hash!==hash||!Number.isSafeInteger(row.blockNumber)||row.blockNumber<0||!HEX32.test(row.blockHash??'')||typeof row.success!=='boolean')throw new Error('Invalid transaction evidence');
@@ -87,10 +105,17 @@ export async function relay(request,{fetcher=fetch}={}){
     if(both)return await twoBalances(parts[2],parts[3],fetcher,ctl.signal);
     if(isBalance)return await finalBalance(parts[2],fetcher,ctl.signal);
     if(isTx)return await txFinal(parts[2],fetcher,ctl.signal);
-    const r=await fetcher(target,{method:'GET',redirect:'error',headers:{Accept:'application/json'},signal:ctl.signal});
+    const r=await officialFetch(target,{method:'GET',headers:{Accept:'application/json'},signal:ctl.signal},fetcher);
     if(!r.ok)return json({error:'Official source unavailable',upstreamStatus:r.status},r.status===429?429:502);
     if(!String(r.headers.get('content-type')).includes('json'))return json({error:'Official source did not return JSON'},502);
     return json(await readLimited(r));
-  }catch{return json({error:'Official source unavailable or timed out'},502);}
+  }catch(e){
+    const msg=String(e?.message??'');
+    const reason=ctl.signal.aborted?'timeout':/illegal invocation/i.test(msg)?'runtime invocation':
+      /outside pinned/.test(msg)?'upstream redirect outside pinned source':/redirect/i.test(msg)?'unexpected upstream redirect':/json|parse|syntax/i.test(msg)?'invalid upstream JSON':
+      /rate|429|connections/i.test(msg)?'upstream rate limit':/network|fetch|connection|dns/i.test(msg)?'upstream connection':
+      /storage|height|finality|official|wrong network|RPC/i.test(msg)?'unverified official data':'runtime or upstream error';
+    return json({error:'Official source unavailable or timed out',reason},502);
+  }
   finally{clearTimeout(timer);}
 }
