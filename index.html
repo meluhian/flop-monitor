@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#090b0a"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="referrer" content="no-referrer"><title>FLOP Monitor</title><link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/touch.png"><link rel="icon" href="./icons/icon.svg"><link rel="stylesheet" href="./app.css"><script type="module" src="./app.mjs"></script></head>
+<body><main>
+<header><div><p class="eyebrow"><span class="dot"></span> FLOP TESTNET</p><h1>FLOP Monitor</h1></div><button id="refresh" type="button" aria-label="Refresh now">Refresh</button></header>
+<p id="stamp" class="muted" aria-live="polite">Not updated yet · IST</p>
+<section class="summary" aria-label="Combined totals"><div><span>FLOP balance</span><strong id="sum-balance">—</strong></div><div><span>Finalized vouchers</span><strong id="sum-vouchers">—</strong></div><div><span>Spent today</span><strong id="sum-today">—</strong></div></section>
+<p id="notice" class="notice" role="status" hidden></p>
+<section id="wallets" aria-label="Wallets"></section>
+<details id="setup" class="settings"><summary>Wallet setup</summary><form id="wallet-form"><p>Public Testnet addresses only. Saved on this device, not in the site’s source.</p><label>Muse<input id="w0" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="Public SS58 address"></label><label>Hermes<input id="w1" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="Public SS58 address"></label><button type="submit">Save wallets</button><p id="setup-msg" role="alert"></p></form></details>
+<footer>Read-only · Dates in IST · FLOP Testnet, not mainnet</footer></main>
+<template id="wallet-card"><article class="wallet"><div class="wallet-head"><div><h2></h2><a class="address" target="_blank" rel="noopener noreferrer"></a></div><span class="badge">Not loaded</span></div><div class="wallet-totals"></div><dl class="metrics"></dl><p class="wallet-note" hidden></p><details><summary>Recent transactions</summary><div class="tx-list"></div></details><details><summary>Compute channels</summary><div class="channel-list"></div></details><details><summary>Data details</summary><div class="detail-list"></div></details></article></template>
+</body></html>

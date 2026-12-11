@@ -1,0 +1,96 @@
+import {accountKey,decodeAccount,HEX32} from './chain.mjs';
+const RPC='https://testnet.flop.network';
+const GENESIS='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
+/**
+ * Browser relay for public, read-only FLOP Testnet data.
+ * No forwarded headers, caller-configurable hosts, RPC writes, or credentials.
+ */
+const EXPLORER='https://testnet.flopscan.io';
+const FAUCET='https://faucet.flop.network';
+export const ADDR=/^5[1-9A-HJ-NP-Za-km-z]{47}$/;
+const ENDPOINTS=new Set(['account','vouchers','transactions','channels','spend']);
+const NO_CACHE={'Cache-Control':'no-store','Content-Type':'application/json; charset=utf-8',
+ 'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
+const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:NO_CACHE});
+const SIZE_MAX=3_000_000;
+async function readLimited(response){
+  if(!response.body)throw new Error('Empty upstream response');
+  const rd=response.body.getReader(), decoder=new TextDecoder();
+  let text='', count=0;
+  try {
+    for(;;){
+      const {done,value}=await rd.read(); if(done)break;
+      count+=value.byteLength; if(count>SIZE_MAX)throw new Error('Oversize upstream response');
+      text+=decoder.decode(value,{stream:true});
+    }
+    return JSON.parse(text+decoder.decode());
+  }finally{await rd.cancel().catch(()=>{});}
+}
+export function buildUpstream(route, address){
+  if(route==='limits'&&!address)return FAUCET+'/limits';
+  if(route==='chain'&&!address)return FAUCET+'/chain';
+  if(!ENDPOINTS.has(route)||!ADDR.test(address??''))return null;
+  if(route==='channels')return EXPLORER+'/api/compute-channels?agent='+address+'&limit=100&offset=0';
+  if(route==='spend')return EXPLORER+'/api/accounts/'+address+'/inference-spend';
+  if(route==='transactions')return EXPLORER+'/api/accounts/'+address+'/transactions?limit=100&offset=0';
+  return EXPLORER+'/api/accounts/'+address+(route==='account'?'':'/'+route);
+}
+async function rpc(items,fetcher,signal){
+  const payload=items.map(([method,params],i)=>({jsonrpc:'2.0',id:i+1,method,params}));
+  const r=await fetcher(RPC,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal});
+  if(!r.ok)throw new Error('RPC unavailable');
+  const j=await readLimited(r);
+  return payload.map(x=>{const row=Array.isArray(j)&&j.find(y=>y.id===x.id);if(!row||!Object.hasOwn(row,'result'))throw new Error('RPC result unavailable');return row.result;});
+}
+async function readHead(fetcher,signal){
+  const [genesis,head]=await rpc([['chain_getBlockHash',[0]],['chain_getFinalizedHead',[]]],fetcher,signal);
+  if(genesis!==GENESIS||!HEX32.test(head??''))throw new Error('Wrong network or missing finality');
+  return head;
+}
+async function finalBalance(address,fetcher,signal){
+  const key=accountKey(address);if(!key)return json({error:'Invalid FLOP address'},400);
+  const head=await readHead(fetcher,signal);
+  const [storage,header]=await rpc([['state_getStorage',[key,head]],['chain_getHeader',[head]]],fetcher,signal);
+  if(!/^0x[0-9a-f]{1,12}$/i.test(header?.number??''))throw new Error('Missing finalized height');
+  return json({address,head,blockNumber:Number(header.number),...decodeAccount(storage)});
+}
+async function twoBalances(a,b,fetcher,signal){
+  const keys=[a,b].map(accountKey); if(keys.some(x=>!x)||a===b)return json({error:'Invalid FLOP addresses'},400);
+  const head=await readHead(fetcher,signal);
+  const [sa,sb,header]=await rpc([...keys.map(k=>['state_getStorage',[k,head]]),['chain_getHeader',[head]]],fetcher,signal);
+  if(!/^0x[0-9a-f]{1,12}$/i.test(header?.number??''))throw new Error('Missing finalized height');
+  return json([sa,sb].map((storage,i)=>({address:[a,b][i],head,blockNumber:Number(header.number),...decodeAccount(storage)})));
+}
+async function txFinal(hash,fetcher,signal){
+  const t=await fetcher(EXPLORER+'/api/transactions/'+hash,{method:'GET',redirect:'error',signal});
+  if(!t.ok)throw new Error('Explorer transaction unavailable');
+  const row=await readLimited(t);
+  if(row.hash!==hash||!Number.isSafeInteger(row.blockNumber)||row.blockNumber<0||!HEX32.test(row.blockHash??'')||typeof row.success!=='boolean')throw new Error('Invalid transaction evidence');
+  const head=await readHead(fetcher,signal);
+  const [header,canon]=await rpc([['chain_getHeader',[head]],['chain_getBlockHash',[row.blockNumber]]],fetcher,signal);
+  if(!/^0x[0-9a-f]{1,12}$/i.test(header?.number??''))throw new Error('Missing finalized height');
+  return json({hash,blockNumber:row.blockNumber,finalized:row.blockNumber<=Number(header.number)&&canon===row.blockHash,success:row.success,timestamp:row.timestamp});
+}
+export async function relay(request,{fetcher=fetch}={}){
+  const u=new URL(request.url); if(request.method!=='GET')return json({error:'GET only'},405);
+  if(u.search||u.hash)return json({error:'Query not supported'},400);
+  const parts=u.pathname.split('/').filter(Boolean);
+  if(parts.length<2||parts.length>4||parts[0]!=='api')return json({error:'Unknown path'},404);
+  const target=buildUpstream(parts[1],parts[2]);
+  const both=parts.length===4&&parts[1]==='balances'&&parts.slice(2).every(a=>ADDR.test(a));
+  if(parts.length===4&&!both)return json({error:'Unsupported public read'},404);
+  const isBalance=parts[1]==='final-balance'&&ADDR.test(parts[2]??'');
+  const isTx=parts[1]==='tx-final'&&HEX32.test(parts[2]??'');
+  if(!target&&!isBalance&&!isTx&&!both)return json({error:'Unsupported public read'},404);
+  const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),14000);
+  try{
+    if(both)return await twoBalances(parts[2],parts[3],fetcher,ctl.signal);
+    if(isBalance)return await finalBalance(parts[2],fetcher,ctl.signal);
+    if(isTx)return await txFinal(parts[2],fetcher,ctl.signal);
+    const r=await fetcher(target,{method:'GET',redirect:'error',headers:{Accept:'application/json'},signal:ctl.signal});
+    if(!r.ok)return json({error:'Official source unavailable',upstreamStatus:r.status},r.status===429?429:502);
+    if(!String(r.headers.get('content-type')).includes('json'))return json({error:'Official source did not return JSON'},502);
+    return json(await readLimited(r));
+  }catch{return json({error:'Official source unavailable or timed out'},502);}
+  finally{clearTimeout(timer);}
+}
