@@ -1,0 +1,50 @@
+name: Refresh Agent voucher snapshot
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-voucher-snapshot
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: ${{ vars.FLOP_R2_BUCKET != '' && vars.FLOP_CLOUDFLARE_ACCOUNT_ID != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Check that snapshot upload is configured
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.FLOP_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.FLOP_R2_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" ]]; then
+            echo "::error::Configure both bucket-scoped R2 Actions secrets before enabling snapshot refreshes."
+            exit 1
+          fi
+      - name: Scan finalized Agent voucher balances
+        run: node scripts/voucher-scan.mjs "$RUNNER_TEMP/agent-voucher-ranks.bin"
+      - name: Replace the completed R2 snapshot
+        env:
+          FLOP_R2_BUCKET: ${{ vars.FLOP_R2_BUCKET }}
+          FLOP_CLOUDFLARE_ACCOUNT_ID: ${{ vars.FLOP_CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.FLOP_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.FLOP_R2_SECRET_ACCESS_KEY }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          aws s3api put-object \
+            --endpoint-url "https://${FLOP_CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com" \
+            --region auto \
+            --bucket "$FLOP_R2_BUCKET" \
+            --key agent-voucher-ranks.bin \
+            --body "$RUNNER_TEMP/agent-voucher-ranks.bin"

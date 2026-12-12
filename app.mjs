@@ -1,13 +1,18 @@
-import { readDashboard, validAddress, fmtFlop, fmtCount, sumExact, fmtIST, countdown, explorer, BACKOFF_MAX } from './data.mjs';
+import { readCombinedRank, readDashboard, validAddress, fmtFlop, fmtCount, sumExact, fmtIST, countdown, explorer, BACKOFF_MAX } from './data.mjs';
 const $ = (id) => document.getElementById(id);
 const load = (key, fallback) => {try {return JSON.parse(localStorage.getItem(key)) ?? fallback;}catch{return fallback;}};
 const save = (key, value) => {try {localStorage.setItem(key,JSON.stringify(value)); return true;}catch{return false;}};
 const KEY = 'flop-monitor-wallets-v1', CACHE = 'flop-monitor-data-v1';
 const NAMES = ['Muse','Hermes'];
+const RANK_CACHE = 'flop-monitor-voucher-rank-v1';
+const RANK_REFRESH_INTERVAL = 5 * 60 * 1000;
+const RANK_MAX_AGE = 45 * 60 * 1000;
+const percentile = new Intl.NumberFormat('en-IN', {maximumFractionDigits: 6});
+let rankSnapshot = load(RANK_CACHE, null);
 let addresses = load(KEY, []);
 if(!Array.isArray(addresses)||addresses.length!==2||!addresses.every(validAddress)) addresses=[];
 let state = load(CACHE, null), current = null, failures = 0, paused = false, nextRun = 0, generation=0;
-let lastRefresh = 0;
+let lastRefresh = 0, lastRankRefresh = 0;
 const params = new URLSearchParams(location.hash.slice(1));
 const seeded = ['muse','hermes'].map(k=>params.get(k));
 if(seeded.every(validAddress)&&seeded[0]!==seeded[1]){
@@ -88,6 +93,28 @@ function display(state, snapshotNotice=''){
     warning.hidden=!d.stale; warning.textContent=d.stale?'Last verified snapshot shown. Live refresh failed.':'';
   });
 }
+function displayRank(status = '') {
+  $('voucher-rank').hidden = addresses.length !== 2;
+  const snapshot = rankSnapshot?.addresses?.length === 2 &&
+    addresses.every((address, i) => address === rankSnapshot.addresses[i]) ? rankSnapshot : null;
+  $('combined-rank').textContent = snapshot ? '#' + fmtCount(snapshot.rank) : '—';
+  $('voucher-percent').textContent = snapshot?.topPercent != null ? percentile.format(snapshot.topPercent) + '%' : '—';
+  const stale = snapshot && (status || Date.now() - snapshot.updatedAt > RANK_MAX_AGE);
+  $('voucher-updated').textContent = snapshot ?
+    (stale ? 'Last saved rank · ' : '') + 'Updated ' + fmtIST(snapshot.updatedAt) + ' IST' :
+    status || 'Loading finalized Agent voucher rank…';
+}
+async function refreshRank(config, gen, signal) {
+  try {
+    const snapshot = await readCombinedRank(config, AbortSignal.any([signal, AbortSignal.timeout(8000)]));
+    if (gen !== generation || signal.aborted) return;
+    rankSnapshot = snapshot;
+    save(RANK_CACHE, snapshot);
+    displayRank();
+  } catch {
+    if (gen === generation && !signal.aborted) displayRank('Voucher rank unavailable');
+  }
+}
 function staleCopy(s){
   return s&&{...s,wallets:s.wallets.map(w=>({...w,stale:true}))};
 }
@@ -99,6 +126,11 @@ async function tick(force=false) {
   current=new AbortController();
   const ctl=current; $('refresh').disabled=true;
   $('refresh').textContent='Refreshing…';
+  let rankRead;
+  if (force || lastRefresh - lastRankRefresh >= RANK_REFRESH_INTERVAL) {
+    lastRankRefresh=lastRefresh;
+    rankRead=refreshRank(config,gen,ctl.signal);
+  }
   try{
     const fresh=await readDashboard(config,{signal:ctl.signal,prior:state});
     if(gen!==generation)return;
@@ -111,6 +143,7 @@ async function tick(force=false) {
     failures++;
     display(staleCopy(state),'Live data is unavailable. Retrying with backoff.');
   }finally{
+    await rankRead;
     if(current===ctl)current=null;
     $('refresh').disabled=false; $('refresh').textContent='Refresh';
     nextRun=Math.max(Date.now()+5000,lastRefresh+Math.min(BACKOFF_MAX,30000*2**Math.min(failures,4)));
@@ -122,8 +155,8 @@ $('wallet-form').addEventListener('submit',(e)=>{
   e.preventDefault();
   const next=[$('w0').value.trim(),$('w1').value.trim()];
   if(!next.every(validAddress)||next[0]===next[1]){$('setup-msg').textContent='Enter two distinct public FLOP SS58 addresses.';return;}
-  addresses=next; generation++; current?.abort(); failures=0;nextRun=0;
-  const stored=save(KEY,addresses); state=null;save(CACHE,null);display(null);
+  addresses=next; generation++; current?.abort(); failures=0;nextRun=0;lastRankRefresh=0;
+  const stored=save(KEY,addresses); state=null;save(CACHE,null);display(null);displayRank();
   $('setup-msg').textContent=stored?'':'Safari could not persist this setup.';
   if(stored)$('setup').open=false;
   tick();
@@ -131,8 +164,9 @@ $('wallet-form').addEventListener('submit',(e)=>{
 addresses.forEach((a,i)=>$('w'+i).value=a);
 $('setup').open=!addresses.length;
 display(staleCopy(state),state?'Refreshing the last saved snapshot.':'');
+displayRank(rankSnapshot?'Refreshing voucher rank':'');
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){nextRun=0;tick();}});
-window.addEventListener('offline',()=>{paused=true;current?.abort();display(staleCopy(state),'Offline. Showing the last saved snapshot, if any.');});
+window.addEventListener('offline',()=>{paused=true;current?.abort();displayRank('Offline');display(staleCopy(state),'Offline. Showing the last saved snapshot, if any.');});
 window.addEventListener('online',()=>{paused=false;nextRun=0;tick();});
 setInterval(()=>{
   if(document.hidden)return;

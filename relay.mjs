@@ -89,11 +89,23 @@ async function txFinal(hash,fetcher,signal){
   if(!/^0x[0-9a-f]{1,12}$/i.test(header?.number??''))throw new Error('Missing finalized height');
   return json({hash,blockNumber:row.blockNumber,finalized:row.blockNumber<=Number(header.number)&&canon===row.blockHash,success:row.success,timestamp:row.timestamp});
 }
-export async function relay(request,{fetcher=fetch}={}){
+export async function relay(request,{fetcher=fetch,voucherSnapshot}={}){
   const u=new URL(request.url); if(request.method!=='GET')return json({error:'GET only'},405);
   if(u.search||u.hash)return json({error:'Query not supported'},400);
   const parts=u.pathname.split('/').filter(Boolean);
   if(parts.length<2||parts.length>4||parts[0]!=='api')return json({error:'Unknown path'},404);
+  if(parts[1]==='voucher-ranks'){
+    const addresses=parts.slice(2);
+    if(addresses.length!==2||!addresses.every(accountKey)||addresses[0]===addresses[1]){
+      return json({error:'Two distinct FLOP addresses required'},400);
+    }
+    try{
+      if(voucherSnapshot)return json(await voucherSnapshot(addresses));
+    }catch{
+      // Keep the rest of the dashboard independent of snapshot availability.
+    }
+    return json({error:'Voucher rank snapshot unavailable'},503);
+  }
   const target=buildUpstream(parts[1],parts[2]);
   const both=parts.length===4&&parts[1]==='balances'&&parts.slice(2).every(a=>ADDR.test(a));
   if(parts.length===4&&!both)return json({error:'Unsupported public read'},404);

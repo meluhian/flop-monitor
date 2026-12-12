@@ -20,6 +20,29 @@ The production deployment uses [Cloudflare Pages Direct Upload](https://develope
 
 GitHub Pages alone cannot run the same-origin relay. The official read services do not all allow browser cross-origin requests. The deployed relay allows normal redirects only within the same pinned origin and endpoint; it does not follow authentication redirects or switch upstreams.
 
+## Combined Agent voucher rank
+
+FLOP Monitor adds the configured Muse and Hermes **on-chain Agent voucher balances** at one finalized block. Combined Rank is one plus the number of individual holders with a strictly larger balance. Ties share the same rank. Top percentage is rank divided by the number of positive-balance holders. A zero combined balance appears immediately below the holders, without a top percentage. The timestamp is the finalized block's time in IST. The existing voucher totals track finalized Agent stream earnings.
+
+Run the snapshot job on a single scheduled Node 22+ host. The GitHub Actions workflow refreshes twice per hour. The dashboard marks snapshots older than 45 minutes as saved. The job walks all 256 storage prefixes once per snapshot and validates the account count and total supply at the same finalized block before replacing the file. Each dashboard lookup reads only the relevant ranges from that file. While the dashboard is open, it checks the rank every five minutes and on manual refresh.
+
+For isolated preview, keep the snapshot outside the checkout and run:
+
+```sh
+node scripts/voucher-scan.mjs /absolute/path/agent-voucher-ranks.bin
+FLOP_VOUCHER_SNAPSHOT=/absolute/path/agent-voucher-ranks.bin npm start
+```
+
+For production, create a private Cloudflare R2 bucket and bind it as `VOUCHER_RANKS` on the existing Pages project. Set the repository variables `FLOP_CLOUDFLARE_ACCOUNT_ID` and `FLOP_R2_BUCKET`. Add the bucket-scoped Object Read & Write credentials as the Actions secrets `FLOP_R2_ACCESS_KEY_ID` and `FLOP_R2_SECRET_ACCESS_KEY`. The workflow serializes refreshes and uploads only a completed scan. Run it manually to seed the first production object and verify the run before deploying the dashboard. To seed from an authenticated Wrangler CLI, run:
+
+```sh
+node scripts/voucher-scan.mjs /absolute/path/agent-voucher-ranks.bin &&
+  wrangler r2 object put YOUR_BUCKET/agent-voucher-ranks.bin \
+    --file /absolute/path/agent-voucher-ranks.bin --remote
+```
+
+Then deploy the tested Pages package using the existing Direct Upload workflow. Keep the binary snapshot out of the Pages ZIP. Uploads replace the R2 object atomically. A failed scan leaves the last complete snapshot available, and an unavailable rank does not block the other dashboard reads.
+
 ## iPhone installation
 1. Open the verified HTTPS URL in Safari.
 2. Tap Share, then **Add to Home Screen**. If shown, switch on **Open as Web App**, then tap **Add**. [Apple guide](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/27/ios/27).

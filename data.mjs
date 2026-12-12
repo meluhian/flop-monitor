@@ -91,6 +91,19 @@ async function get(route,id,signal){
   if(!r.ok)throw new Error('Official read unavailable');
   return r.json();
 }
+export async function readCombinedRank(addresses, signal) {
+  const result = await get('voucher-ranks', addresses.join('/'), signal);
+  if (!Array.isArray(result?.addresses) || result.addresses.length !== addresses.length ||
+      !addresses.every((address, i) => address === result.addresses[i]) ||
+      count(result.holders) === null || count(result.rank) === null || result.rank < 1 ||
+      result.rank > result.holders + 1 || time(result.updatedAt) === null ||
+      result.updatedAt > Date.now() + 120000 || count(result.block) === null) {
+    throw new Error('Invalid voucher rank snapshot');
+  }
+  const expected = result.rank <= result.holders ? 100 * result.rank / result.holders : null;
+  if (result.topPercent !== expected) throw new Error('Invalid voucher rank percentage');
+  return result;
+}
 let limitsCache=null;
 const getLimits=async(signal)=>{
   if(limitsCache&&Date.now()-limitsCache.at<60000)return limitsCache.value;
