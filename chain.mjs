@@ -36,3 +36,10 @@ export function decodeAccount(storage){
   const read=(start,len)=>BigInt('0x'+(storage.slice(2+start*2,2+(start+len)*2).match(/../g).reverse().join('')));
   return {free:String(read(16,16)),reserved:String(read(32,16)),nonce:Number(read(0,4))};
 }
+
+// Bound a dashboard's RPC fan-out and R2 reads on the free Pages tier.
+export const MAX_WALLETS=8;
+export function distinctAddresses(addresses){
+  return Array.isArray(addresses)&&addresses.length>=1&&addresses.length<=MAX_WALLETS&&
+    addresses.every(a=>accountKey(a)!==null)&&new Set(addresses).size===addresses.length;
+}

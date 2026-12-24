@@ -15,8 +15,8 @@ const voucherSnapshot=snapshotFile?async(addresses)=>{
 }:undefined;
 const PORT=Number(process.env.PORT||4173);
 const HOST=process.env.FLOP_PREVIEW_HOST||'127.0.0.1';
-const names=new Set(['index.html','app.css','app.mjs','data.mjs','chain.mjs','manifest.webmanifest','sw.js','icons/icon.svg','icons/touch.png','icons/icon-192.png','icons/icon-512.png']);
-const mime={html:'text/html; charset=utf-8',mjs:'text/javascript',js:'text/javascript',css:'text/css',svg:'image/svg+xml',png:'image/png',webmanifest:'application/manifest+json'};
+const names=new Set(['index.html','app.css','app.mjs','data.mjs','chain.mjs','wallet-config.mjs','demo.mjs','llms.txt','icons/preview.png','manifest.webmanifest','sw.js','icons/icon.svg','icons/touch.png','icons/icon-192.png','icons/icon-512.png']);
+const mime={txt:'text/plain; charset=utf-8',html:'text/html; charset=utf-8',mjs:'text/javascript',js:'text/javascript',css:'text/css',svg:'image/svg+xml',png:'image/png',webmanifest:'application/manifest+json'};
 http.createServer(async (req,res)=>{
   try{
     const local=new URL(req.url,'http://127.0.0.1:'+PORT);

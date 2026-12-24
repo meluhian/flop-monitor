@@ -1,4 +1,5 @@
-import {accountKey,decodeAccount,HEX32} from './chain.mjs';
+import {accountKey,decodeAccount,HEX32,distinctAddresses,MAX_WALLETS} from './chain.mjs';
+import {isKnownRuntime,metadataMatches,FEE_KEY,decodeFeeMultiplier,countPending} from './network.mjs';
 const RPC='https://testnet.flop.network';
 const GENESIS='0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
 /**
@@ -72,12 +73,32 @@ async function finalBalance(address,fetcher,signal){
   if(!/^0x[0-9a-f]{1,12}$/i.test(header?.number??''))throw new Error('Missing finalized height');
   return json({address,head,blockNumber:Number(header.number),...decodeAccount(storage)});
 }
-async function twoBalances(a,b,fetcher,signal){
-  const keys=[a,b].map(accountKey); if(keys.some(x=>!x)||a===b)return json({error:'Invalid FLOP addresses'},400);
+async function manyBalances(addresses,fetcher,signal){
+  if(!distinctAddresses(addresses))return json({error:'Invalid FLOP addresses'},400);
+  const keys=addresses.map(accountKey);
   const head=await readHead(fetcher,signal);
-  const [sa,sb,header]=await rpc([...keys.map(k=>['state_getStorage',[k,head]]),['chain_getHeader',[head]]],fetcher,signal);
+  const values=await rpc([...keys.map(k=>['state_getStorage',[k,head]]),['chain_getHeader',[head]]],fetcher,signal);
+  const header=values.pop();
   if(!/^0x[0-9a-f]{1,12}$/i.test(header?.number??''))throw new Error('Missing finalized height');
-  return json([sa,sb].map((storage,i)=>({address:[a,b][i],head,blockNumber:Number(header.number),...decodeAccount(storage)})));
+  return json(values.flatMap((storage,i)=>{try{return [{address:addresses[i],head,blockNumber:Number(header.number),...decodeAccount(storage)}];}catch{return [];}}));
+}
+const decimalFee=(v)=>typeof v==='string'&&/^\d{1,50}$/.test(v)?v:
+  typeof v==='string'&&/^\d{1,3}(,\d{3})+$/.test(v)?v.replaceAll(',',''):null;
+export function txFeeEvidence(row){
+  if(!Array.isArray(row?.events)||!accountKey(row.sender))return null;
+  const paid=row.events.filter(e=>e?.section==='transactionPayment'&&e.method==='TransactionFeePaid');
+  const matched=paid.length===1&&paid[0].data?.who===row.sender?decimalFee(paid[0].data.actualFee):null;
+  const failures=row.events.filter(e=>e?.section==='system'&&e.method==='ExtrinsicFailed');
+  const module=failures.length===1?failures[0].data?.dispatchError?.Module:null;
+  const dispatch=failures[0]?.data?.dispatchError;
+  const otherErrors=new Set(['Other','CannotLookup','BadOrigin','ConsumerRemaining','NoProviders','TooManyConsumers','Token','Arithmetic','Transactional','Exhausted','Corruption','Unavailable','RootNotAllowed']);
+  const completeModule=module&&/^\d+$/.test(String(module.index))&&/^0x[0-9a-f]{8}$/i.test(module.error??'');
+  const knownOther=typeof dispatch==='string'?otherErrors.has(dispatch):
+    dispatch&&Object.keys(dispatch).length===1&&otherErrors.has(Object.keys(dispatch)[0]);
+  const completeFailure=row.success===true||failures.length===1&&Boolean(completeModule||knownOther);
+  return {sender:row.sender,section:row.section,method:row.method,fee:matched,completeFailure,
+    offerNonceUsed:row.success===false&&String(module?.index)==='103'&&module?.error==='0x34000000',
+    settled:row.success===true&&row.events.some(e=>e?.section==='computeChannel'&&['Settled','CertificateSettled'].includes(e.method))};
 }
 async function txFinal(hash,fetcher,signal){
   const t=await officialFetch(EXPLORER+'/api/transactions/'+hash,{method:'GET',signal},fetcher);
@@ -87,17 +108,51 @@ async function txFinal(hash,fetcher,signal){
   const head=await readHead(fetcher,signal);
   const [header,canon]=await rpc([['chain_getHeader',[head]],['chain_getBlockHash',[row.blockNumber]]],fetcher,signal);
   if(!/^0x[0-9a-f]{1,12}$/i.test(header?.number??''))throw new Error('Missing finalized height');
-  return json({hash,blockNumber:row.blockNumber,finalized:row.blockNumber<=Number(header.number)&&canon===row.blockHash,success:row.success,timestamp:row.timestamp});
+  return json({hash,blockNumber:row.blockNumber,finalized:row.blockNumber<=Number(header.number)&&canon===row.blockHash,success:row.success,timestamp:row.timestamp,feeEvidence:txFeeEvidence(row)});
 }
-export async function relay(request,{fetcher=fetch,voucherSnapshot}={}){
+// Independent bounded results; a disabled/oversized pending RPC never hides a verified fee.
+let knownLayout=false, networkCache=null;
+async function networkHealth(fetcher,signal,cacheNetwork){
+  const started=Date.now();
+  if(cacheNetwork&&networkCache&&started-networkCache.at<45000)return json(networkCache);
+  const head=await readHead(fetcher,signal);
+  const safe=async p=>{try{return await p;}catch{return null;}};
+  // Small finalized fee evidence first; do not let a large mempool read
+  // starve the independent multiplier or its finalized block header.
+  const state=await safe(rpc([['state_getRuntimeVersion',[head]],['state_getRuntimeVersion',[]],
+    ['chain_getHeader',[head]],['state_getStorage',[FEE_KEY,head]]],fetcher,signal));
+  const [finalVersion,bestVersion,header,rawMultiplier]=state??[];
+  const feeBlock=/^0x[0-9a-f]{1,12}$/i.test(header?.number??'')?Number(header.number):null;
+  const feeMultiplier=isKnownRuntime(finalVersion)&&feeBlock!==null?decodeFeeMultiplier(rawMultiplier):null;
+  let layout=isKnownRuntime(finalVersion)&&isKnownRuntime(bestVersion);
+  // A missing metadata result disables call classification, not observed depth.
+  const pool=safe(rpc([['author_pendingExtrinsics',[]]],fetcher,signal));
+  if(layout&&!knownLayout){
+    const metadata=await safe(rpc([['state_getMetadata',[head]]],fetcher,signal));
+    knownLayout=Boolean(await safe(metadataMatches(metadata?.[0])));
+  }
+  layout=layout&&knownLayout;
+  const pending=await pool;
+  // An upgrade between the initial version observation and the pool read is
+  // treated as unknown layout. Pool depth remains available.
+  if(layout&&Array.isArray(pending?.[0])){
+    const post=await safe(rpc([['state_getRuntimeVersion',[]]],fetcher,signal));
+    layout=isKnownRuntime(post?.[0]);
+  }
+  const result={at:started,...countPending(pending?.[0],layout),feeMultiplier,
+    feeBlock:feeMultiplier!==null?feeBlock:null};
+  if(cacheNetwork)networkCache=result;
+  return json(result);
+}
+export async function relay(request,{fetcher=fetch,voucherSnapshot,cacheNetwork=fetcher===fetch}={}){
   const u=new URL(request.url); if(request.method!=='GET')return json({error:'GET only'},405);
   if(u.search||u.hash)return json({error:'Query not supported'},400);
   const parts=u.pathname.split('/').filter(Boolean);
-  if(parts.length<2||parts.length>4||parts[0]!=='api')return json({error:'Unknown path'},404);
+  if(parts.length<2||parts.length>2+MAX_WALLETS||parts[0]!=='api')return json({error:'Unknown path'},404);
   if(parts[1]==='voucher-ranks'){
     const addresses=parts.slice(2);
-    if(addresses.length!==2||!addresses.every(accountKey)||addresses[0]===addresses[1]){
-      return json({error:'Two distinct FLOP addresses required'},400);
+    if(!distinctAddresses(addresses)){
+      return json({error:'Distinct public FLOP addresses required'},400);
     }
     try{
       if(voucherSnapshot)return json(await voucherSnapshot(addresses));
@@ -107,14 +162,16 @@ export async function relay(request,{fetcher=fetch,voucherSnapshot}={}){
     return json({error:'Voucher rank snapshot unavailable'},503);
   }
   const target=buildUpstream(parts[1],parts[2]);
-  const both=parts.length===4&&parts[1]==='balances'&&parts.slice(2).every(a=>ADDR.test(a));
-  if(parts.length===4&&!both)return json({error:'Unsupported public read'},404);
+  const many=parts[1]==='balances'&&distinctAddresses(parts.slice(2));
+  if(parts.length>3&&!many)return json({error:'Unsupported public read'},404);
   const isBalance=parts[1]==='final-balance'&&ADDR.test(parts[2]??'');
   const isTx=parts[1]==='tx-final'&&HEX32.test(parts[2]??'');
-  if(!target&&!isBalance&&!isTx&&!both)return json({error:'Unsupported public read'},404);
+  const isNetwork=parts[1]==='network-health'&&parts.length===2;
+  if(!target&&!isBalance&&!isTx&&!many&&!isNetwork)return json({error:'Unsupported public read'},404);
   const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),14000);
   try{
-    if(both)return await twoBalances(parts[2],parts[3],fetcher,ctl.signal);
+    if(isNetwork)return await networkHealth(fetcher,ctl.signal,cacheNetwork);
+    if(many)return await manyBalances(parts.slice(2),fetcher,ctl.signal);
     if(isBalance)return await finalBalance(parts[2],fetcher,ctl.signal);
     if(isTx)return await txFinal(parts[2],fetcher,ctl.signal);
     const r=await officialFetch(target,{method:'GET',headers:{Accept:'application/json'},signal:ctl.signal},fetcher);

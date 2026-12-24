@@ -1,4 +1,4 @@
-import {accountKey} from './chain.mjs';
+import {accountKey,distinctAddresses} from './chain.mjs';
 
 export const SNAPSHOT_MAGIC = 'FVOUCH02';
 export const HEADER_SIZE = 56 + 257 * 4;
@@ -39,6 +39,7 @@ function countAbove(view, target) {
 }
 
 export async function readVoucherRank(read, addresses) {
+  if (!distinctAddresses(addresses)) throw new Error('Invalid distinct wallet list');
   async function readView(offset, length) {
     const bytes = await read(offset, length);
     if (bytes.byteLength !== length) throw new Error('Incomplete voucher snapshot');
@@ -73,19 +74,34 @@ export async function readVoucherRank(read, addresses) {
     return findBalance(await shards.get(shard), account);
   }));
 
+  // All individual and combined results use one header, one index and deduplicated
+  // range reads; r2VoucherSnapshot enforces an unchanged ETag for each read.
   const combined = balances.reduce((sum, balance) => sum + balance, 0n);
-  let rank = holders + 1;
-  if (combined > 0n) {
-    const index = await readView(HEADER_SIZE, indexBytes);
-    const page = countAbove(index, combined);
-    if (page < pages) {
-      const preceding = page * BALANCE_PAGE;
-      const size = Math.min(holders - preceding, BALANCE_PAGE);
-      const values = await readView(balancesStart + preceding * BALANCE_SIZE, size * BALANCE_SIZE);
-      rank = preceding + countAbove(values, combined) + 1;
+  let index;
+  const valuePages = new Map();
+  async function rankFor(target) {
+    let rank = holders + 1;
+    if (target > 0n && holders > 0) {
+      index ??= readView(HEADER_SIZE, indexBytes);
+      const page = countAbove(await index, target);
+      if (page < pages) {
+        const preceding = page * BALANCE_PAGE;
+        const size = Math.min(holders - preceding, BALANCE_PAGE);
+        if (!valuePages.has(page)) valuePages.set(page, readView(balancesStart + preceding * BALANCE_SIZE, size * BALANCE_SIZE));
+        rank = preceding + countAbove(await valuePages.get(page), target) + 1;
+      } else {
+        // Every page ends above the target; all holders outrank it.
+        rank = holders + 1;
+      }
     }
+    return {rank, topPercent: rank <= holders ? 100 * rank / holders : null};
   }
-  return {addresses, block, updatedAt, holders, rank, topPercent: rank <= holders ? 100 * rank / holders : null};
+  const aggregate = await rankFor(combined);
+  const individual = await Promise.all(balances.map(async (balance, i) => ({
+    address: addresses[i], balance: String(balance), ...(await rankFor(balance))
+  })));
+  return {addresses, block, updatedAt, holders, ...aggregate, combinedBalance: String(combined), individual};
+
 }
 
 export function r2VoucherSnapshot(bucket) {
@@ -97,7 +113,7 @@ export function r2VoucherSnapshot(bucket) {
         range: {offset, length},
         ...(version ? {onlyIf: {etagMatches: version}} : {})
       });
-      if (!object?.body || (version && version !== object.etag)) throw new Error('Voucher snapshot unavailable');
+      if (!object?.body || typeof object.etag !== 'string' || !object.etag || (version && version !== object.etag)) throw new Error('Voucher snapshot unavailable');
       version = object.etag;
       return object.arrayBuffer();
     }, addresses);

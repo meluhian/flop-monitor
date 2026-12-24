@@ -1,6 +1,8 @@
 {
   "name": "flop-monitor",
   "private": true,
+  "version": "1.0.0",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "start": "node scripts/preview.mjs",

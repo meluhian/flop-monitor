@@ -1,4 +1,4 @@
-import {accountKey,HEX32} from './chain.mjs';
+import {accountKey,HEX32,distinctAddresses} from './chain.mjs';
 export const BACKOFF_MAX=300000;
 const E=10n**18n, H=3600000, DAY=24*H, CAP=100;
 const SCAN='https://testnet.flopscan.io';
@@ -15,12 +15,21 @@ const decimal=(v)=>{
 const wire=n=>n===null?null:String(n);
 export const validAddress=v=>accountKey(v)!==null;
 export function fmtIST(n){return time(n)!==null?ist.format(new Date(n)):'—';}
-export function fmtCount(n){return count(n)!==null?n.toLocaleString('en-IN'):'—';}
+export function fmtTime(n,mode='local'){
+  if(time(n)===null)return '—';
+  return new Intl.DateTimeFormat(undefined,{...(mode==='utc'?{timeZone:'UTC'}:{}),day:'numeric',month:'short',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(n));
+}
+export function dayStart(n,mode='local'){
+  const d=new Date(n);
+  return mode==='utc'?d.setUTCHours(0,0,0,0):d.setHours(0,0,0,0);
+}
+
+export function fmtCount(n){return count(n)!==null?n.toLocaleString():'—';}
 export function fmtFlop(v){
   const n=typeof v==='bigint'?v:atomic(v);if(n===null)return '—';
   const whole=n/E, frac=String(n%E).padStart(18,'0').slice(0,6).replace(/0+$/,'');
   if(n>0n&&whole===0n&&!frac)return '<0.000001';
-  return whole.toLocaleString('en-IN')+(frac?'.'+frac:'');
+  return whole.toLocaleString()+(frac?'.'+frac:'');
 }
 export function sumExact(xs){const nums=xs.map(atomic);return !nums.length||nums.some(x=>x===null)?null:String(nums.reduce((s,v)=>s+v,0n));}
 export function istStart(n){return Math.floor((n+5.5*H)/DAY)*DAY-5.5*H;}
@@ -37,13 +46,13 @@ export function explorer(kind,id){
 function numericSum(xs){return xs.some(x=>x===null)?null:xs.reduce((a,b)=>a+b,0n);}
 const goodTx=(r)=>r&&HEX32.test(r.hash??'')&&HEX32.test(r.blockHash??'')&&time(r.timestamp)!==null&&typeof r.success==='boolean';
 const labelOf=(r)=>{if(r.section==='computeChannel'&&String(r.method??'').startsWith('open'))return 'Open compute channel';if(r.section==='computeChannel'&&r.method==='timeout')return 'Channel timeout';return [r.section,r.method].filter(Boolean).join('.')||'Transaction';};
-export function summarizeChannels(response,address,now){
+export function summarizeChannels(response,address,now,mode='local'){
   const d=response?.data, p=response?.pagination;
   if(!Array.isArray(d)||p?.offset!==0||!(p?.hasMore===true||p?.hasMore===false)||d.some(x=>x.agent!==address||!HEX32.test(x.channelId??''))||new Set(d.map(x=>x.channelId)).size!==d.length)return null;
   const complete=p.hasMore===false&&p.total===d.length;
   const confirmed=d.filter(x=>x.observationHead==='finalized');
   const paid=confirmed.filter(x=>x.status==='settled'&&x.paymentStatus==='PAID');
-  const today=paid.filter(x=>time(x.settlement?.timestamp)!==null&&x.settlement.timestamp>=istStart(now)&&x.settlement.timestamp<=now+120000);
+  const today=paid.filter(x=>time(x.settlement?.timestamp)!==null&&x.settlement.timestamp>=dayStart(now,mode)&&x.settlement.timestamp<=now+120000);
   const completePaid=complete&&paid.every(x=>time(x.settlement?.timestamp)!==null);
   const miner=x=>atomic(x.minerPaid);
   const gross=x=>x.cooperative===true?atomic(x.escrow):null;
@@ -92,6 +101,7 @@ async function get(route,id,signal){
   return r.json();
 }
 export async function readCombinedRank(addresses, signal) {
+  if(!distinctAddresses(addresses))throw new Error('Invalid wallets');
   const result = await get('voucher-ranks', addresses.join('/'), signal);
   if (!Array.isArray(result?.addresses) || result.addresses.length !== addresses.length ||
       !addresses.every((address, i) => address === result.addresses[i]) ||
@@ -102,7 +112,21 @@ export async function readCombinedRank(addresses, signal) {
   }
   const expected = result.rank <= result.holders ? 100 * result.rank / result.holders : null;
   if (result.topPercent !== expected) throw new Error('Invalid voucher rank percentage');
+  if(!Array.isArray(result.individual)||result.individual.length!==addresses.length||atomic(result.combinedBalance)===null||
+    result.individual.some((row,i)=>row.address!==addresses[i]||atomic(row.balance)===null||count(row.rank)===null||row.rank<1||row.rank>result.holders+1||
+    row.topPercent!==(row.rank<=result.holders?100*row.rank/result.holders:null))||
+    result.combinedBalance!==sumExact(result.individual.map(x=>x.balance))) throw new Error('Invalid individual voucher ranks');
   return result;
+}
+export async function readNetwork(signal){
+  const r=await get('network-health',null,signal);
+  if(time(r?.at)===null||r.at>Date.now()+120000||
+    r.pendingTotal!==null&&count(r.pendingTotal)===null||
+    r.openCount!==null&&(count(r.openCount)===null||r.pendingTotal===null||r.openCount>r.pendingTotal)||
+    r.feeMultiplier!==null&&atomic(r.feeMultiplier)===null||
+    r.feeBlock!==null&&count(r.feeBlock)===null||
+    typeof r.openStatus!=='string')throw Error('Invalid network observation');
+  return r;
 }
 let limitsCache=null;
 const getLimits=async(signal)=>{
@@ -124,11 +148,55 @@ function txState(row,proof){
   const s=row.success?'success':'failed';
   return proof?.hash===row.hash&&proof.finalized===true?s:'included, '+s;
 }
-export async function readDashboard(addresses,{signal,prior}={}){
-  if(!Array.isArray(addresses)||addresses.length!==2||!addresses.every(validAddress))throw new Error('Invalid wallets');
+const FEE_DETAIL_CAP=6, FEE_REFRESH_MS=300000;
+const OPEN_CALLS=new Set(['openChannel','openChannelWithOffer','openChannelWithProfiledOffer']);
+const SETTLE_CALLS=new Set(['settle','certificateSettle','finalize']);
+export function ledgerCandidates(rows,address){
+  if(!Array.isArray(rows))return [];
+  return rows.filter(r=>r.sender===address&&r.section==='computeChannel'&&
+    (OPEN_CALLS.has(r.method)||r.success&&SETTLE_CALLS.has(r.method))).slice(0,FEE_DETAIL_CAP);
+}
+export function summarizeFeeLedger(rows,proofs,address,at=Date.now()){
+  if(!Array.isArray(rows))return null;
+  const candidates=ledgerCandidates(rows,address);
+  const totalRelevant=rows.filter(r=>r.sender===address&&r.section==='computeChannel'&&
+    (OPEN_CALLS.has(r.method)||r.success&&SETTLE_CALLS.has(r.method))).length;
+  const sums={nonceFees:0n,openFees:0n,settleFees:0n}, missing={nonceFees:false,openFees:false,settleFees:false};
+  let verified=0,nonceCount=0;
+  for(const row of candidates){
+    const p=proofs.get(row.hash),e=p?.feeEvidence;
+    const kind=OPEN_CALLS.has(row.method)?row.success?'openFees':'nonceFees':'settleFees';
+    const exact=p?.hash===row.hash&&p.finalized===true&&p.success===row.success&&
+      e?.sender===address&&e.section===row.section&&e.method===row.method;
+    if(!exact||atomic(e.fee)===null||kind==='nonceFees'&&!e.completeFailure){missing[kind]=true;continue;}
+    verified++;
+    if(kind==='nonceFees'&&!e.offerNonceUsed)continue;
+    if(kind==='settleFees'&&!e.settled)continue;
+    sums[kind]+=atomic(e.fee);
+    if(kind==='nonceFees')nonceCount++;
+  }
+  return {...Object.fromEntries(Object.entries(sums).map(([k,v])=>[k,missing[k]?null:String(v)])),
+    nonceCount:missing.nonceFees?null:nonceCount,at,coverage:verified+' / '+candidates.length+' checked · '+totalRelevant+' indexed relevant',
+    partial:verified<candidates.length||candidates.length<totalRelevant||rows.length>=CAP};
+}
+async function feeLedger(rows,address,signal,old,now){
+  if(!Array.isArray(rows))return old?{...old,coverage:old.coverage.startsWith('Saved')?old.coverage:'Saved · '+old.coverage}:null;
+  if(old&&Number.isSafeInteger(old.at)&&now-old.at<FEE_REFRESH_MS&&!old.coverage.startsWith('Saved'))return old;
+  const candidates=ledgerCandidates(rows,address),proofs=new Map();
+  // Two detailed/canonical reads at a time, only once per five minutes per wallet.
+  for(let i=0;i<candidates.length;i+=2){
+    const batch=candidates.slice(i,i+2);
+    const values=await Promise.all(batch.map(r=>txFinal(r.hash,signal)));
+    batch.forEach((r,j)=>proofs.set(r.hash,values[j]));
+  }
+  return summarizeFeeLedger(rows,proofs,address,now);
+}
+export async function readDashboard(addresses,{signal,prior,mode='local'}={}){
+  if(!distinctAddresses(addresses))throw new Error('Invalid wallets');
   const now=Date.now(), lim= safe(getLimits(signal));
   const both=safe(get('balances',addresses.join('/'),signal));
-  const wallets=await Promise.all(addresses.map(async(address)=>{
+  const wallets=[];
+  async function readWallet(address){
     const [balance,vouch,txs,c,limits,spend]=await Promise.all([
       both.then(xs=>xs?.find?.(x=>x.address===address)??safe(get('account',address,signal))),safe(get('vouchers',address,signal)),safe(get('transactions',address,signal)),
       safe(get('channels',address,signal)),lim,safe(get('spend',address,signal))
@@ -138,7 +206,7 @@ export async function readDashboard(addresses,{signal,prior}={}){
     const explorerBalance=balance?.address===address&&balance.liveBalance===true&&atomic(balance.balance)!==null;
     const haveBalance=finalizedBalance||explorerBalance;
     const txRows=Array.isArray(txs)&&txs.every(goodTx)?[...new Map(txs.map(r=>[r.hash,r])).values()].sort((a,b)=>b.timestamp-a.timestamp):null;
-    const channels=summarizeChannels(c,address,now);
+    const channels=summarizeChannels(c,address,now,mode);
     const agent=vouch?.address===address&&vouch?.head==='finalized'&&count(vouch?.finalizedBlock)!==null&&Array.isArray(vouch?.streams)
       ?wire(numericSum(vouch.streams.filter(s=>s.source==='Agent').map(s=>atomic(s.totalUnits)))):null;
     const rules=faucetRule(limits,now);
@@ -194,6 +262,8 @@ export async function readDashboard(addresses,{signal,prior}={}){
     if(candidate)notes.push('Most recent faucet transfer is from the current official signer; classification is based on the recipient transfer, not a private claim receipt.');
     notes.push('Eligibility and allocation are estimates from visible transfers and finalized channels. Floor to whole FLOP for display. Off-chain and sponsored attribution, queue and service caps can differ. No fixed timer is invented.');
     const walletsTx=txRows?.filter(r=>r.sender===address);
+    const fees=await feeLedger(txRows,address,signal,old?.feeLedger,now);
+    if(fees)notes.push('Fee ledger: latest six relevant signed opens/settlements in the indexed 100-row page, canonical finality and matching payer required. OfferNonceUsed pattern is Module 103 / 0x34000000, mapped at runtime 1014058; historical mapping is not independently checked. Fees are charged, not proof of token destruction. Unknown fee evidence withholds the affected subtotal.');
     const latest=newest?{id:newest.hash,time:newest.timestamp,status:txState(newest,latestProof),label:labelOf(newest)}:null;
     const transactions=txRows?.slice(0,10).map(r=>({id:r.hash,time:r.timestamp,status:txState(r,finalCache.get(r.hash)),label:
       rules&&transferGrant(r,address,rules.signer)!==null?'Faucet transfer':labelOf(r)}))??null;
@@ -201,9 +271,11 @@ export async function readDashboard(addresses,{signal,prior}={}){
       balance:finalizedBalance?balance.free:explorerBalance?balance.balance:old?.balance??null,balanceFinal:finalizedBalance,vouchers:agent,todaySpend:channels?.todayGross??null,
       lifetimeSpend:channels?.lifetimeGross??null,todayInferences:channels?.todaySessions??null,txSuccess:walletsTx?walletsTx.filter(t=>t.success).length:null,
       txFailed:walletsTx?walletsTx.filter(t=>!t.success).length:null,channelsOpen:channels?.open??null,channelsSettled:channels?.settled??null,
-      escrow:channels?.escrow??null,recoverable:channels?.recoverable??null,faucetAmount:grantFinal?wire(transferGrant(candidate,address,rules.signer)):null,
+      escrow:channels?.escrow??null,recoverable:channels?.recoverable??null,feeLedger:fees,faucetAmount:grantFinal?wire(transferGrant(candidate,address,rules.signer)):null,
       faucetTime:grantFinal?candidate.timestamp:null,faucetReadyAt,faucetStatus,faucetEstimate,latest,transactions,channels:channels?.history??null,notes};
     return result;
-  }));
-  return {at:now,wallets};
+  }
+  // Bound concurrent wallet queries; the balance batch uses one finalized head.
+  for(let i=0;i<addresses.length;i+=3)wallets.push(...await Promise.all(addresses.slice(i,i+3).map(readWallet)));
+  return {at:now,day:dayStart(now,mode),mode,wallets};
 }

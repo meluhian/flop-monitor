@@ -1,13 +1,39 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#090b0a"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="referrer" content="no-referrer"><title>FLOP Monitor</title><link rel="manifest" href="./manifest.webmanifest"><link rel="apple-touch-icon" href="./icons/touch.png"><link rel="icon" href="./icons/icon.svg"><link rel="stylesheet" href="./app.css"><script type="module" src="./app.mjs"></script></head>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#090b0a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Read-only FLOP Testnet dashboard for multiple wallets, finalized Agent voucher ranks, faucet estimates and network fee health.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="FLOP Monitor">
+<meta property="og:description" content="Read-only FLOP Testnet wallet, voucher and network health dashboard.">
+<meta property="og:url" content="https://flop-monitor.pages.dev/">
+<meta property="og:image" content="https://flop-monitor.pages.dev/icons/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="FLOP Monitor">
+<meta name="twitter:description" content="Read-only FLOP Testnet wallet, voucher and network health dashboard.">
+<meta name="twitter:image" content="https://flop-monitor.pages.dev/icons/preview.png">
+<title>FLOP Monitor</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icons/touch.png">
+<link rel="icon" href="./icons/icon.svg">
+<link rel="stylesheet" href="./app.css">
+<script type="module" src="./app.mjs"></script>
+</head>
 <body><main>
-<header><div><p class="eyebrow"><span class="dot"></span> FLOP TESTNET</p><h1>FLOP Monitor</h1></div><button id="refresh" type="button" aria-label="Refresh now">Refresh</button></header>
-<p id="stamp" class="muted" aria-live="polite">Not updated yet · IST</p>
-<section id="voucher-rank" class="summary rank-summary" aria-label="Combined Agent voucher leaderboard" hidden><div><span>Combined Rank</span><strong id="combined-rank">—</strong></div><div><span>Top percentage</span><strong id="voucher-percent">—</strong></div><p id="voucher-updated" class="muted" aria-live="polite"></p></section>
-<section class="summary" aria-label="Combined totals"><div><span>FLOP balance</span><strong id="sum-balance">—</strong></div><div><span>Finalized vouchers</span><strong id="sum-vouchers">—</strong></div><div><span>Spent today</span><strong id="sum-today">—</strong></div></section>
+<header><div><p class="eyebrow"><span class="dot"></span> FLOP TESTNET · READ-ONLY</p><h1>FLOP Monitor</h1></div><div class="actions"><button id="timezone" type="button" aria-label="Switch timezone">Local</button><button id="refresh" type="button" aria-label="Refresh now">Refresh</button></div></header>
+<p id="stamp" class="muted" aria-live="polite">Not updated yet</p>
+<section id="demo-banner" class="notice" hidden><strong>Demo · synthetic sample data.</strong> Nothing here is live. <button id="exit-demo" type="button">Exit demo</button></section>
+<section id="welcome" class="panel" hidden><h2>Monitor any FLOP Testnet wallet</h2><p class="muted">Add public SS58 addresses below, or explore the dashboard using a synthetic example. No keys or signer required.</p><button id="demo" type="button">View synthetic demo</button></section>
+<section id="voucher-rank" class="summary rank-summary" aria-label="Agent voucher leaderboard" hidden><div><span id="rank-title">Voucher rank</span><strong id="combined-rank">—</strong></div><div><span>Top percentage</span><strong id="voucher-percent">—</strong></div><p id="voucher-updated" class="muted" aria-live="polite"></p></section>
+<section class="summary" aria-label="Wallet totals"><div><span>FLOP balance</span><strong id="sum-balance">—</strong></div><div><span>Finalized vouchers</span><strong id="sum-vouchers">—</strong></div><div><span id="sum-today-label">Spent today</span><strong id="sum-today">—</strong></div></section>
+<section class="panel" aria-label="Network and fee health"><div class="wallet-head"><h2>Network &amp; Fee Health</h2><span id="network-badge" class="badge">Unavailable</span></div><dl class="metrics" id="network-metrics"></dl><p id="network-note" class="muted small">Pending pool is a node-local observation, not a chain-wide count.</p></section>
 <p id="notice" class="notice" role="status" hidden></p>
 <section id="wallets" aria-label="Wallets"></section>
-<details id="setup" class="settings"><summary>Wallet setup</summary><form id="wallet-form"><p>Public Testnet addresses only. Saved on this device, not in the site’s source.</p><label>Muse<input id="w0" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="Public SS58 address"></label><label>Hermes<input id="w1" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="Public SS58 address"></label><button type="submit">Save wallets</button><p id="setup-msg" role="alert"></p></form></details>
-<footer>Read-only · Dates in IST · FLOP Testnet, not mainnet</footer></main>
+<details id="setup" class="settings"><summary>Wallet setup</summary><form id="wallet-form"><p>Public Testnet addresses only. Configuration stays in browser storage; address queries go to public read services. Up to eight wallets per dashboard.</p><div id="wallet-inputs"></div><div class="actions"><button id="add-wallet" type="button">Add wallet</button><button type="submit">Save wallets</button></div><p id="setup-msg" role="alert"></p></form></details>
+<footer>Read-only · <span id="footer-tz">Local time</span> · FLOP Testnet, not mainnet · <a href="https://github.com/meluhian/flop-monitor" target="_blank" rel="noopener noreferrer">Source</a></footer></main>
 <template id="wallet-card"><article class="wallet"><div class="wallet-head"><div><h2></h2><a class="address" target="_blank" rel="noopener noreferrer"></a></div><span class="badge">Not loaded</span></div><div class="wallet-totals"></div><dl class="metrics"></dl><p class="wallet-note" hidden></p><details><summary>Recent transactions</summary><div class="tx-list"></div></details><details><summary>Compute channels</summary><div class="channel-list"></div></details><details><summary>Data details</summary><div class="detail-list"></div></details></article></template>
 </body></html>

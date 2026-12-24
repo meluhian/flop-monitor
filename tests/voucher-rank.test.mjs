@@ -34,7 +34,11 @@ test('combined balance counts holders strictly above it across snapshot pages', 
   const ranks = await readVoucherRank((offset, length) => range(file, offset, length), [a, b]);
   assert.deepEqual(ranks, {
     addresses: [a, b], block: 1000, updatedAt, holders: above + 5,
-    rank: above + 1, topPercent: 100 * (above + 1) / (above + 5)
+    rank: above + 1, topPercent: 100 * (above + 1) / (above + 5),
+    combinedBalance:String(target), individual:[
+      {address:a,balance:String(4n*unit),rank:above+5,topPercent:100},
+      {address:b,balance:String(6n*unit),rank:above+4,topPercent:100*(above+4)/(above+5)}
+    ]
   });
 });
 
@@ -72,7 +76,7 @@ test('same-origin relay reads only pinned snapshot ranges and fails closed durin
   const response = await relay(url(b), {voucherSnapshot: snapshot});
   assert.equal(response.status, 200);
   assert.equal((await response.json()).rank, 2);
-  assert.ok(reads.length <= 5);
+  assert.ok(reads.length <= 7);
   assert.equal(reads[0].onlyIf, undefined);
   for (const read of reads.slice(1)) assert.deepEqual(read.onlyIf, {etagMatches: 'one'});
 
@@ -82,4 +86,19 @@ test('same-origin relay reads only pinned snapshot ranges and fails closed durin
     }
   });
   assert.equal((await relay(url(b), {voucherSnapshot: changed})).status, 503);
+});
+
+test('single and three-wallet ranks are atomic; repeated addresses rejected',async()=>{
+  const file=fixture(9n,5n,[14n,9n,8n,4n]);
+  const read=(offset,length)=>range(file,offset,length);
+  const single=await readVoucherRank(read,[a]);
+  assert.equal(single.rank,single.individual[0].rank);
+  assert.equal(single.combinedBalance,'9');
+  const triple=await readVoucherRank(read,[a,b,zero]);
+  assert.equal(triple.rank,1);
+  assert.equal(triple.individual.length,3);
+  assert.equal(triple.individual[2].rank,triple.holders+1);
+  assert.equal(triple.individual[2].topPercent,null);
+  await assert.rejects(readVoucherRank(read,[a,a]));
+  assert.equal((await relay(new Request('https://example.test/api/voucher-ranks/'+a),{voucherSnapshot:as=>readVoucherRank(read,as)})).status,200);
 });

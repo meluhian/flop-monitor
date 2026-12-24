@@ -1,0 +1,27 @@
+# FLOP Monitor
+
+> Independent, read-only, zero-dependency FLOP Testnet monitor for desktop and mobile PWA. No private keys, signers, claims, analytics or transactions. Synthetic demo available from the home page.
+
+- UI: https://flop-monitor.pages.dev/
+- Source, data definitions and build instructions: https://github.com/meluhian/flop-monitor
+- Official docs: https://docs.flop.network/
+- Network genesis: 0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800
+- Network: Testnet; SS58 prefix 42; balance precision 18 decimals.
+
+## Fixed, same-origin GET endpoints
+- /api/limits: official live public faucet limits; never claims.
+- /api/chain: public faucet chain description.
+- /api/network-health: bounded pending extrinsic depth/direct open calls (when layout checked) and finalized fee multiplier.
+- /api/final-balance/<SS58>, /api/balances/<SS58>[/<SS58>...]: verified finalized System.Account reads.
+- /api/account/<SS58>, /api/vouchers/<SS58>, /api/transactions/<SS58>, /api/channels/<SS58>, /api/spend/<SS58>: pinned public explorer reads.
+- /api/tx-final/<hash>: canonical finalized transaction evidence; verified fee-payer evidence if available.
+- /api/voucher-ranks/<SS58>[/<SS58>...]: atomic ranges from one finalized Agent voucher snapshot. Up to eight distinct wallets. Combined rank is hypothetical; ties are shared.
+
+## Definitions and limitations
+- All balance and fee accounting uses 18-decimal integers; no floating-point FLOP maths.
+- Paid cooperative escrow is separate from extrinsic fees, locked escrow and refunds. Today's counters use Local or UTC calendar day.
+- Fee ledger includes up to six recent relevant signed extrinsics selected from at most 100 indexed rows, with canonical finality and exact fee-payer checks. Charges are not proof of token destruction. Missing evidence is not zero.
+- The pending pool is a node-local observation. Unknown runtime envelopes, disabled or oversized RPC yield unavailable metrics, not guessed numbers.
+- Wallet configuration is saved on device. Public addresses may appear in hosting/upstream logs. The relay uses pinned official endpoints only; no arbitrary URLs, generic RPC proxy or forwarded credentials.
+- Faucet eligibility is estimated from official dynamic rules and available settled evidence, never a server authorization.
+- Finality and freshness are shown separately; stale snapshots or unavailable reads are labelled. No promise of rewards, value or future distribution.

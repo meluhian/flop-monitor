@@ -32,13 +32,13 @@ test('IST midnight, exact totals, precision and countdown',()=>{
  assert.equal(sumExact(['0',null]),null); assert.equal(fmtFlop('1'),'<0.000001'); assert.equal(countdown(now+90_000,now),'1m 30s');
 });
 test('settled gross, miner payment and locked/returned funds are independent',()=>{
- const z=summarizeChannels({data:rows,pagination:p},w,now);
+ const z=summarizeChannels({data:rows,pagination:p},w,now,'utc');
  assert.equal(z.todayGross,'980000000000000000');assert.equal(z.todayMiner,'833000000000000000');
  assert.equal(z.escrow,'2000000000000000000');assert.equal(z.returned,'800000000000000000');
  assert.equal(z.recoverable,null);assert.equal(z.todaySessions,1);assert.equal(z.open,1);assert.equal(z.settled,1);
 });
 test('an incomplete wallet page cannot masquerade as totals',()=>{
- assert.equal(summarizeChannels({data:rows,pagination:{...p,hasMore:true}},w,now).todayGross,null);
+ assert.equal(summarizeChannels({data:rows,pagination:{...p,hasMore:true}},w,now,'utc').todayGross,null);
  assert.equal(summarizeChannels({data:[...rows,rows[0]],pagination:p},w,now),null);
 });
 test('non-cooperative gross withheld; unfinalized channel excluded',()=>{
